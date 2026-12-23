@@ -45,7 +45,7 @@ ORDER BY payer_race_share DESC;
 -- Для нецелочисленных значений (среднее арифметическое и стандартное отклонение) проведено округление до 2 знаков
 SELECT 
 	COUNT(amount) AS purchases_count,
-	SUM(amount) AS purchases_sum,
+	SUM(amount:: numeric) AS purchases_sum,
 	MIN(amount) AS min_purchase,
 	MAX(amount) AS max_purchase,
 	AVG(amount)::NUMERIC(10, 2) AS avg_purchase_amount,
@@ -55,7 +55,7 @@ FROM fantasy.events
 UNION --расчет тех же показателей без учета покупок на сумму 0
 SELECT 
 	COUNT(amount) AS purchases_count,
-	SUM(amount) AS purchases_sum,
+	SUM(amount:: numeric) AS purchases_sum,
 	MIN(amount) AS min_purchase,
 	MAX(amount) AS max_purchase,
 	AVG(amount)::NUMERIC(10, 2) AS avg_purchase_amount, 
@@ -113,7 +113,7 @@ SELECT i.game_items
 FROM fantasy.items i 
 LEFT JOIN fantasy.events e ON i.item_code = e.item_code 
 WHERE e.transaction_id IS NULL;
-	
+
 	
 -- Часть 2. Решение ad hoc-задачи
 -- Задача: Зависимость активности игроков от расы персонажа:
