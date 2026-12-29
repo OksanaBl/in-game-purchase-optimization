@@ -45,7 +45,7 @@ ORDER BY payer_race_share DESC;
 -- Для нецелочисленных значений (среднее арифметическое и стандартное отклонение) проведено округление до 2 знаков
 SELECT 
 	COUNT(amount) AS purchases_count,
-	SUM(amount:: numeric) AS purchases_sum,
+	SUM(amount:: NUMERIC) AS purchases_sum,
 	MIN(amount) AS min_purchase,
 	MAX(amount) AS max_purchase,
 	AVG(amount)::NUMERIC(10, 2) AS avg_purchase_amount,
@@ -55,7 +55,7 @@ FROM fantasy.events
 UNION --расчет тех же показателей без учета покупок на сумму 0
 SELECT 
 	COUNT(amount) AS purchases_count,
-	SUM(amount:: numeric) AS purchases_sum,
+	SUM(amount:: NUMERIC) AS purchases_sum,
 	MIN(amount) AS min_purchase,
 	MAX(amount) AS max_purchase,
 	AVG(amount)::NUMERIC(10, 2) AS avg_purchase_amount, 
@@ -114,6 +114,38 @@ FROM fantasy.items i
 LEFT JOIN fantasy.events e ON i.item_code = e.item_code 
 WHERE e.transaction_id IS NULL;
 
+-- Сравнение ТОП-5 популярных товаров среди платящих и среди неплатящих пользователей
+WITH purchases_data_by_item AS (
+	SELECT 
+		e.item_code,
+		COUNT(DISTINCT u.id) FILTER (WHERE u.payer = 1) AS payers_count,
+		COUNT(DISTINCT u.id) FILTER (WHERE u.payer = 0) AS non_payers_count
+	FROM fantasy.users u
+	LEFT JOIN fantasy.events e ON u.id = e.id
+	WHERE item_code IS NOT NULL
+		AND amount > 0
+	GROUP BY e.item_code),
+total_purchases AS (
+	SELECT
+	COUNT(DISTINCT u.id) FILTER (WHERE u.payer = 1) AS total_payers_count,
+	COUNT(DISTINCT u.id) FILTER (WHERE u.payer = 0) AS total_non_payers_count
+	FROM fantasy.users u
+	LEFT JOIN fantasy.events e ON u.id = e.id
+	WHERE e.item_code IS NOT NULL
+		AND e.amount > 0
+	)
+SELECT 
+	i.game_items,
+	payers_count,
+	non_payers_count,
+	ROUND(payers_count * 100.0 / total_payers_count, 2) AS payer_share,
+	ROUND(non_payers_count * 100.0 / total_non_payers_count, 2) AS non_payer_share,
+	ROUND(payers_count * 100.0 / total_payers_count - 
+	non_payers_count * 100.0 / total_non_payers_count, 2) AS share_difference
+FROM purchases_data_by_item pd
+LEFT JOIN fantasy.items i ON pd.item_code = i.item_code
+CROSS JOIN total_purchases
+ORDER BY share_difference ASC;
 	
 -- Часть 2. Решение ad hoc-задачи
 -- Задача: Зависимость активности игроков от расы персонажа:
@@ -131,13 +163,23 @@ WITH total_race_stat AS(
 		COUNT(*) AS total_race_player --кол-во зарегистрированных пользователей в разрезе расы
 	FROM fantasy.users
 	GROUP BY race_id),
+users_payment_stat AS (
+	SELECT 
+		id, 
+		SUM(amount::NUMERIC) AS users_total_spending
+	FROM fantasy.events
+	WHERE amount > 0
+	GROUP BY id
+),
 users_stat AS( 
 	SELECT
 		race_id,
 		COUNT(*) AS users_with_transactions_count, --кол-во пользователей с транзакциями
 		COUNT(*) FILTER (WHERE payer = 1) AS payer_with_transaction_count, --кол-во платящих пользователей, совершавших транзакции
-		(COUNT(*) FILTER (WHERE payer = 1) / COUNT(*):: float)::NUMERIC(5,4) AS users_with_transactions_by_payers_share --доля платящих среди пользователей с транзакциями
+		(COUNT(*) FILTER (WHERE payer = 1) / COUNT(*):: float)::NUMERIC(5,4) AS users_with_transactions_by_payers_share, --доля платящих среди пользователей с транзакциями
+		PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY ups.users_total_spending) AS median_sum_per_user -- медианная трата на пользователя
 	FROM fantasy.users 
+	LEFT JOIN users_payment_stat ups USING (id)
 	WHERE id IN (SELECT 
 					id 
 				FROM fantasy.events
@@ -147,8 +189,9 @@ purchases_race_stat AS (
 	SELECT 
 		u.race_id,
 		COUNT(e.transaction_id ) AS user_transaction_amount, --кол-во покупок в разрезе расы 
-		SUM(amount) AS users_purchasing_sum, --сумма покупок в разрезе расы
-		COUNT(DISTINCT e.id) AS users_amount_with_purchases --кол-во пользователей с покупками
+		SUM(amount:: NUMERIC) AS users_purchasing_sum, --сумма покупок в разрезе расы
+		COUNT(DISTINCT e.id) AS users_amount_with_purchases, --кол-во пользователей с покупками
+		PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY e.amount) AS median_amount_per_purchase -- медианная трата на транзакцию
 	FROM fantasy.users u
 	LEFT JOIN fantasy.events e USING (id)
 	WHERE amount > 0
@@ -161,7 +204,9 @@ SELECT
 	u.users_with_transactions_by_payers_share, --доля платящих игроков среди игроков, которые совершили внутриигровые покупки
 	(p.user_transaction_amount / u.users_with_transactions_count::NUMERIC)::NUMERIC(8,2) AS avg_amount_of_purchases_per_users_with_transactions, --среднее кол-во покупок на одного игрока, совершившего внутриигровые покупки
 	(p.users_purchasing_sum / p.user_transaction_amount::NUMERIC)::NUMERIC (6,2) AS avg_amount_per_purchase_user_with_transaction, --средняя  стоимость одной покупки на одного игрока, совершившего внутриигровые покупки
-	(p.users_purchasing_sum / u.users_with_transactions_count::NUMERIC)::NUMERIC (9,2) AS avg_sum_per_user_with_transaction --средняя суммарная стоимость всех покупок на одного игрока, совершившего внутриигровые покупки
+	median_amount_per_purchase::NUMERIC (6,2),
+	(p.users_purchasing_sum / u.users_with_transactions_count::NUMERIC)::NUMERIC (9,2) AS avg_sum_per_user_with_transaction, --средняя суммарная стоимость всех покупок на одного игрока, совершившего внутриигровые покупки
+	median_sum_per_user::NUMERIC (9,2)
 FROM total_race_stat rs
 LEFT JOIN fantasy.race r USING(race_id)
 LEFT JOIN purchases_race_stat p USING(race_id)
